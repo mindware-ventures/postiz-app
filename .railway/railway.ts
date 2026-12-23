@@ -1,0 +1,96 @@
+import { defineRailway, github, image, postgres, project, redis, service, volume } from 'railway/iac';
+
+// Self-hosted Postiz on Railway (project "postiz", workspace Mindware Ventures).
+// Preview with `railway config plan`, apply with `railway config apply` from this repo, linked to the
+// postiz project only. A whole-project apply deletes anything not listed in resources[], so keep every
+// service, database and volume declared here.
+//
+// Shared variables (Railway > postiz > Variables > Shared), set in the dashboard, never committed:
+//   JWT_SECRET       random, signs sessions. Changing it signs everyone out.
+//   PUBLIC_DOMAIN    the host the app is served on (the *.up.railway.app domain or a custom one).
+//   INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET   Instagram API with Instagram Login (own Meta app)
+//   FACEBOOK_APP_ID / FACEBOOK_APP_SECRET     Facebook Login / Instagram via Facebook pages (same Meta app)
+//   TIKTOK_CLIENT_ID / TIKTOK_CLIENT_SECRET   own TikTok developer app (posts stay private until TikTok audits it)
+// A social key left unset resolves to empty and that provider stays off.
+export default defineRailway((ctx) => {
+  const region = 'asia-southeast1-eqsg3a';
+  const replicas = { [region]: 1 };
+  const PUBLIC_URL = 'https://${{shared.PUBLIC_DOMAIN}}';
+
+  const Postgres = postgres('Postgres', { region });
+  const Redis = redis('Redis', { region });
+
+  // Postiz runs scheduled posting, token refresh and the rest of its background jobs on Temporal.
+  // auto-setup creates its own `temporal` and `temporal_visibility` databases on the Postgres above;
+  // SQL visibility, no Elasticsearch. Single node, so it broadcasts on loopback.
+  const temporal = service('temporal', {
+    source: image('temporalio/auto-setup:1.28.1'),
+    replicas,
+    networking: {},
+    env: {
+      DB: 'postgres12',
+      DB_PORT: Postgres.env.PGPORT,
+      POSTGRES_SEEDS: Postgres.env.RAILWAY_PRIVATE_DOMAIN,
+      POSTGRES_USER: Postgres.env.PGUSER,
+      POSTGRES_PWD: Postgres.env.PGPASSWORD,
+      ENABLE_ES: 'false',
+      BIND_ON_IP: '0.0.0.0',
+      TEMPORAL_BROADCAST_ADDRESS: '127.0.0.1',
+      DEFAULT_NAMESPACE: 'default',
+      SKIP_DEFAULT_NAMESPACE_CREATION: 'false',
+    },
+  });
+
+  const uploads = volume('postiz-uploads', { region });
+
+  // One container: nginx on 5000 in front of the backend (3000), frontend (4200) and orchestrator,
+  // all under pm2 (see Dockerfile.dev and var/docker/nginx.conf). Built from this fork's main branch.
+  const postiz = service('postiz', {
+    source: github('mindware-ventures/postiz-app', { branch: 'main' }),
+    build: { builder: 'DOCKERFILE', dockerfilePath: 'Dockerfile.dev' },
+    deploy: { restartPolicyType: 'ON_FAILURE', restartPolicyMaxRetries: 10 },
+    replicas,
+    volumeMounts: { '/uploads': uploads },
+    networking: {
+      serviceDomains: {
+        'postiz-production-6888974a.up.railway.app': { port: 5000 },
+      },
+    },
+    env: {
+      RAILWAY_DOCKERFILE_PATH: 'Dockerfile.dev',
+      PORT: '5000',
+      MAIN_URL: PUBLIC_URL,
+      FRONTEND_URL: PUBLIC_URL,
+      NEXT_PUBLIC_BACKEND_URL: `${PUBLIC_URL}/api`,
+      BACKEND_INTERNAL_URL: 'http://localhost:3000',
+      JWT_SECRET: ctx.shared.JWT_SECRET,
+      DATABASE_URL: Postgres.env.DATABASE_URL,
+      REDIS_URL: Redis.env.REDIS_URL,
+      TEMPORAL_ADDRESS: '${{temporal.RAILWAY_PRIVATE_DOMAIN}}:7233',
+      TEMPORAL_NAMESPACE: 'default',
+      IS_GENERAL: 'true',
+      // Set to 'true' once the first account exists.
+      DISABLE_REGISTRATION: 'false',
+      // Media lives on the postiz-uploads volume and is served from <PUBLIC_URL>/uploads, which is
+      // the public URL Instagram and TikTok fetch from.
+      STORAGE_PROVIDER: 'local',
+      UPLOAD_DIRECTORY: '/uploads',
+      NEXT_PUBLIC_UPLOAD_DIRECTORY: '/uploads',
+      API_LIMIT: '30',
+      NX_ADD_PLUGINS: 'false',
+      NODE_OPTIONS: '--max-old-space-size=4096',
+      INSTAGRAM_APP_ID: ctx.shared.INSTAGRAM_APP_ID,
+      INSTAGRAM_APP_SECRET: ctx.shared.INSTAGRAM_APP_SECRET,
+      FACEBOOK_APP_ID: ctx.shared.FACEBOOK_APP_ID,
+      FACEBOOK_APP_SECRET: ctx.shared.FACEBOOK_APP_SECRET,
+      TIKTOK_CLIENT_ID: ctx.shared.TIKTOK_CLIENT_ID,
+      TIKTOK_CLIENT_SECRET: ctx.shared.TIKTOK_CLIENT_SECRET,
+    },
+  });
+
+  return project('postiz', {
+    id: '34999f7c-2df1-4967-9d86-bf0b556d6b85',
+    variables: { managed: true },
+    resources: [Postgres, Redis, temporal, postiz, uploads],
+  });
+});

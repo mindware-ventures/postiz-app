@@ -21,3 +21,5 @@ dist
 .git
 .github
 reports
+# Railway config-as-code, not part of the image
+.railway

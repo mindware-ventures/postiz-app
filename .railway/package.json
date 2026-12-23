@@ -1,0 +1,8 @@
+{
+  "name": "postiz-railway-config",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "railway": "^3.13.1"
+  }
+}
