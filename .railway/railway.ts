@@ -1,4 +1,15 @@
-import { defineRailway, github, image, postgres, project, redis, service, volume } from 'railway/iac';
+import {
+  bucket,
+  defineRailway,
+  fn,
+  github,
+  image,
+  postgres,
+  project,
+  redis,
+  service,
+  volume,
+} from 'railway/iac';
 
 // Self-hosted Postiz on Railway (project "postiz", workspace Mindware Ventures).
 // Preview with `railway config plan`, apply with `railway config apply` from this repo, linked to the
@@ -7,10 +18,13 @@ import { defineRailway, github, image, postgres, project, redis, service, volume
 //
 // Shared variables (Railway > postiz > Variables > Shared), set in the dashboard, never committed:
 //   JWT_SECRET       random, signs sessions. Changing it signs everyone out.
-//   PUBLIC_DOMAIN    the host the app is served on (the *.up.railway.app domain or a custom one).
-//   INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET   Instagram API with Instagram Login (own Meta app)
+//   PUBLIC_DOMAIN    the host the app is served on (postiz.mindware.ventures).
+//   INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET   Instagram API with Instagram Login (an older Meta app: new
+//                                             Meta apps no longer get Instagram Login)
 //   FACEBOOK_APP_ID / FACEBOOK_APP_SECRET     Facebook Login / Instagram via Facebook pages (same Meta app)
 //   TIKTOK_CLIENT_ID / TIKTOK_CLIENT_SECRET   own TikTok developer app (posts stay private until TikTok audits it)
+//   YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET Google OAuth client: Postiz uses it for "Continue with Google"
+//                                             sign-in and for YouTube
 // A social key left unset resolves to empty and that provider stays off.
 export default defineRailway((ctx) => {
   const region = 'asia-southeast1-eqsg3a';
@@ -56,8 +70,8 @@ export default defineRailway((ctx) => {
     replicas,
     volumeMounts: { '/uploads': uploads },
     networking: {
-      serviceDomains: {
-        'postiz-production-6888974a.up.railway.app': { port: 5000 },
+      customDomains: {
+        'postiz.mindware.ventures': { port: 5000 },
       },
     },
     env: {
@@ -91,12 +105,38 @@ export default defineRailway((ctx) => {
       FACEBOOK_APP_SECRET: ctx.shared.FACEBOOK_APP_SECRET,
       TIKTOK_CLIENT_ID: ctx.shared.TIKTOK_CLIENT_ID,
       TIKTOK_CLIENT_SECRET: ctx.shared.TIKTOK_CLIENT_SECRET,
+      YOUTUBE_CLIENT_ID: ctx.shared.YOUTUBE_CLIENT_ID,
+      YOUTUBE_CLIENT_SECRET: ctx.shared.YOUTUBE_CLIENT_SECRET,
+    },
+  });
+
+  // Public media for Instagram/TikTok scheduling (Postiz pulls from the gateway). The evenworth/marketing
+  // outbox workflow PUTs files with a GitHub OIDC token; GET /m/<key> is public. Moved here from the
+  // evenworth project; keep it declared so a whole-project `config apply` doesn't delete it.
+  const socialMedia = bucket('social-media', { region: 'sin' });
+  const mediaGateway = fn('media-gateway', {
+    codeFile: './functions/media-gateway.ts',
+    replicas,
+    networking: {
+      serviceDomains: {
+        'media-gateway-production-8d58933f.up.railway.app': {},
+      },
+    },
+    env: {
+      BUCKET_NAME: '${{social-media.BUCKET}}',
+      BUCKET_ACCESS_KEY_ID: '${{social-media.ACCESS_KEY_ID}}',
+      BUCKET_SECRET_ACCESS_KEY: '${{social-media.SECRET_ACCESS_KEY}}',
+      BUCKET_ENDPOINT: '${{social-media.ENDPOINT}}',
+      OIDC_AUDIENCE: 'evenworth-media-gateway',
+      OUTBOX_REPO: 'evenworth/marketing',
+      OUTBOX_REF: 'refs/heads/claude/project-thread-k81ww0',
+      OUTBOX_WORKFLOW: '.github/workflows/outbox.yml',
     },
   });
 
   return project('postiz', {
     id: '34999f7c-2df1-4967-9d86-bf0b556d6b85',
     variables: { managed: true },
-    resources: [Postgres, Redis, temporal, postiz, uploads],
+    resources: [Postgres, Redis, temporal, postiz, uploads, socialMedia, mediaGateway],
   });
 });
