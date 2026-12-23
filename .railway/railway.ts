@@ -21,8 +21,9 @@ export default defineRailway((ctx) => {
   const Redis = redis('Redis', { region });
 
   // Postiz runs scheduled posting, token refresh and the rest of its background jobs on Temporal.
-  // auto-setup creates its own `temporal` and `temporal_visibility` databases on the Postgres above;
-  // SQL visibility, no Elasticsearch. Single node, so it broadcasts on loopback.
+  // auto-setup creates its own databases on the Postgres above; SQL visibility, no Elasticsearch.
+  // SQL visibility allows only 3 Text search attributes and Postiz registers 2 (organizationId, postId),
+  // so auto-setup's sample Custom*Field attributes stay off. Single node, so it broadcasts on loopback.
   const temporal = service('temporal', {
     source: image('temporalio/auto-setup:1.28.1'),
     replicas,
@@ -36,6 +37,9 @@ export default defineRailway((ctx) => {
       ENABLE_ES: 'false',
       BIND_ON_IP: '0.0.0.0',
       TEMPORAL_BROADCAST_ADDRESS: '127.0.0.1',
+      DBNAME: 'temporal_main',
+      VISIBILITY_DBNAME: 'temporal_vis',
+      SKIP_ADD_CUSTOM_SEARCH_ATTRIBUTES: 'true',
       DEFAULT_NAMESPACE: 'default',
       SKIP_DEFAULT_NAMESPACE_CREATION: 'false',
     },
@@ -58,7 +62,9 @@ export default defineRailway((ctx) => {
     },
     env: {
       RAILWAY_DOCKERFILE_PATH: 'Dockerfile.dev',
-      PORT: '5000',
+      // The backend's port. nginx listens on 5000 (the domain's target); PORT=5000 makes the backend
+      // fight nginx for it.
+      PORT: '3000',
       MAIN_URL: PUBLIC_URL,
       FRONTEND_URL: PUBLIC_URL,
       NEXT_PUBLIC_BACKEND_URL: `${PUBLIC_URL}/api`,
